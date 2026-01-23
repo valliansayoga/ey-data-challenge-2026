@@ -21,6 +21,9 @@ def standardise_data(
 
     # Make yr_mo groupper
     df["yr_mo"] = df["sample_date"].dt.to_period("M")
+    df["period_start"] = df.yr_mo.dt.start_time.dt.date
+    df["period_end"] = df.yr_mo.dt.end_time.dt.date
+
     df["grid_long"] = np.floor(df.longitude)
     df["grid_lat"] = np.floor(df.latitude)
 
