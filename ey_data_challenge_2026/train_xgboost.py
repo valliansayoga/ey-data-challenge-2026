@@ -111,8 +111,8 @@ for target in TARGETS:
     
     r2 = r2_score(y_train[target], train_pred)
     r2_scores.append(r2)
-    logger.info(f"Target: {target} | CV R2: {r2:.4f}")
-logger.info(f"CV R2 Mean: {np.mean(r2_scores).item()}")
+    logger.info(f"Target: {target} | CV RMSE: {r2:.4f}")
+logger.info(f"CV RMSE Mean:\n{cv_scores}")
 
 submission_names = [
     "Total Alkalinity",
