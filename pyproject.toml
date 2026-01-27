@@ -41,4 +41,4 @@ dev = [
 ]
 
 [tool.uv.sources]
-ey-data-challenge-2026 = { workspace = true, editable = true }
+ey-data-challenge-2026 = { workspace = true }
