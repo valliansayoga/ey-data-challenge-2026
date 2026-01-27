@@ -9,7 +9,7 @@ from sklearn.metrics import r2_score
 from sklearn.base import BaseEstimator, clone
 import numpy as np
 from sklearn.pipeline import make_pipeline
-from sklearn.impute import SimpleImputer
+from sklearn.impute import SimpleImputer, KNNImputer
 
 
 logger = setup_logger("train")
@@ -38,6 +38,11 @@ def process_data(type_: Literal["train", "validation"]) -> gpd.GeoDataFrame:
     base_data = gpd.read_parquet(BASE_DATA_DIR / f"spatial_{type_}.parquet")
     
     final_data = merge_features(base_data, feature_gdfs)
+    final_data["year"] = final_data["sample_date"].dt.year
+    final_data["quarter"] = final_data["sample_date"].dt.quarter
+    final_data["day"] = final_data["sample_date"].dt.day
+    final_data["weekday"] = final_data["sample_date"].dt.weekday
+    final_data["day_of_year"] = final_data["sample_date"].dt.day_of_year
     drop = ["latitude", "longitude", "sample_date", "geometry", "bbox", "roi_geometry"]
     final_data = final_data.drop(columns=drop)
     return final_data.drop(columns=TARGETS), final_data[TARGETS]
@@ -59,25 +64,28 @@ X_validation, y_validation = process_data("validation")
 # X_validation = X_validation.fillna(train_means)
 
 model_kwargs = {
-    # "n_jobs": -1,
     "random_state": 42,
-    # "n_estimators": 200,
-    # "max_features": "sqrt",
+    "n_jobs": -1,
+    "n_estimators": 300,
+    "max_features": "log2",
+    "max_depth": 16,
+    # "max_samples": 0.8,
     # "oob_score": True
 
-    "max_features": 0.8,
-    "max_iter": 500,
-    # "loss": "quantile",
-    # "quantile": 0.75,
-    "l2_regularization": 3,
-    "learning_rate": 0.01,
+    # "max_features": 0.8,
+    # "max_iter": 1000,
+    # # "loss": "quantile",
+    # # "quantile": 0.75,
+    # "l2_regularization": 1,
+    # "learning_rate": 0.01,
 }
 
 model = make_pipeline(
     # SimpleImputer(strategy="median"),
-    # ExtraTreesRegressor(**model_kwargs),
+    KNNImputer(),
+    ExtraTreesRegressor(**model_kwargs),
 
-    HistGradientBoostingRegressor(**model_kwargs)
+    # HistGradientBoostingRegressor(**model_kwargs)
 )
 models = {}
 cv_scores = list()
@@ -94,7 +102,7 @@ for target in TARGETS:
     
     r2 = r2_score(y_train[target], train_pred)
     r2_scores.append(r2)
-    logger.info(f"Target: {target} | CV R2: {cv_score}")
+    logger.info(f"Target: {target} | CV R2: {cv_score:.4f}")
 logger.info(f"CV R2 Mean: {np.mean(cv_score).item()}")
 
 submission_names = [
