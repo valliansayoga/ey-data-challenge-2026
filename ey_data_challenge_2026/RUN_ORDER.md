@@ -1,4 +1,6 @@
-1. standardise_data.py
-2. split_spatial_train.py
-3. mapping scripts
-4. concat_final_features.py
+- `create_raster_metadata.py`
+- `standardise_data.py`
+- `split_spatial_train.py`
+- mapping scripts
+- process scripts
+- `concat_final_features.py`

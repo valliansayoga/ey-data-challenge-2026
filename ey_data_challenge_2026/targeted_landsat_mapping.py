@@ -1,3 +1,4 @@
+import rioxarray
 import pystac_client
 import planetary_computer as pc
 from datetime import timedelta
@@ -13,11 +14,18 @@ from datetime import datetime
 from pystac_client import ItemSearch
 from typing_extensions import Self, Any
 from tqdm import tqdm
+from rasterio.errors import NotGeoreferencedWarning
+import warnings
+
+warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
 
 truststore.inject_into_ssl()
 logger = setup_logger("stac_search")
 
-
+catalog = pystac_client.Client.open(
+    "https://planetarycomputer.microsoft.com/api/stac/v1",
+    modifier=pc.sign_inplace,
+)
 class StacSearch:
     """
     1. Melakukan catalog search (bbox, time window, query dict)
@@ -36,10 +44,7 @@ class StacSearch:
     ):
         truststore.inject_into_ssl()
         self.idx = idx
-        self.catalog = pystac_client.Client.open(
-            "https://planetarycomputer.microsoft.com/api/stac/v1",
-            modifier=pc.sign_inplace,
-        )
+        self.catalog = globals().get("catalog")
         self.bbox = bbox  # [minlon, minlat, maxlon, maxlat]
         self.sample_date = (
             sample_date
@@ -144,6 +149,9 @@ class StacLoad:
 
     def load(self) -> Self:
         scale = self.resolution / 111320.0  # degrees per pixel for CRS:4326
+        if self.item is None:
+            logger.debug("Item is None, can not load item.")
+            return self
         dataset = stac_load(
             [self.item],
             bands=self.bands,
@@ -236,7 +244,8 @@ def load_satellite_imagery(
             continue
 
         dataset = dataset.compute()
-        stats = dataset.median(dim=["latitude", "longitude"])
+
+        stats = dataset.median(dim=["latitude", "longitude"]) # TODO: ubah dim jadi variable tergantung collection
         row_features = {
             k: float(v) for k, v in stats.data_vars.items()
         }  # Assign idx after this
@@ -269,6 +278,7 @@ def process_file(
 
 
 def main() -> None:
+    truststore.inject_into_ssl()
     types = ["validation", "train"]
     OUTPUT_DIR = Path("data/raw_features")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -10,42 +10,14 @@ from sklearn.base import BaseEstimator, clone
 import numpy as np
 from sklearn.pipeline import make_pipeline
 from sklearn.impute import SimpleImputer, KNNImputer
-
+from sklearn.neighbors import KNeighborsRegressor
+from sklearn.tree import DecisionTreeRegressor
+from sklearn.preprocessing import StandardScaler, RobustScaler
+from prepare_dataset import process_data
 
 logger = setup_logger("train")
 TARGETS = ["total_alkalinity", "electrical_conductance", "dissolved_reactive_phosphorus"]
-"""
-1. Load base data -> Load with suffix train / validation
-2. Load features -> Scan a dir with suffix
-3. Merge base to features one by one
-4. Return data
-"""
 
-def merge_features(
-    base_data: gpd.GeoDataFrame, 
-    feature_gdfs: list[gpd.GeoDataFrame],
-) -> gpd.GeoDataFrame:
-    final_data = base_data.copy()
-    for feature in feature_gdfs:
-        final_data = final_data.merge(feature, on="idx", how="left")
-    return final_data.drop("idx", axis=1)
-
-def process_data(type_: Literal["train", "validation"]) -> gpd.GeoDataFrame:
-    BASE_DATA_DIR = Path("data/cleaned")
-    READY_TO_TRAIN_DIR = Path("data/ready_to_join")
-    feature_paths = sorted(READY_TO_TRAIN_DIR.glob(f"{type_}*.parquet"))
-    feature_gdfs = [pd.read_parquet(path) for path in feature_paths]
-    base_data = gpd.read_parquet(BASE_DATA_DIR / f"spatial_{type_}.parquet")
-    
-    final_data = merge_features(base_data, feature_gdfs)
-    final_data["year"] = final_data["sample_date"].dt.year
-    final_data["quarter"] = final_data["sample_date"].dt.quarter
-    final_data["day"] = final_data["sample_date"].dt.day
-    final_data["weekday"] = final_data["sample_date"].dt.weekday
-    final_data["day_of_year"] = final_data["sample_date"].dt.day_of_year
-    drop = ["latitude", "longitude", "sample_date", "geometry", "bbox", "roi_geometry"]
-    final_data = final_data.drop(columns=drop)
-    return final_data.drop(columns=TARGETS), final_data[TARGETS]
 
 
 def train_sklearn(
@@ -56,6 +28,7 @@ def train_sklearn(
     model = clone(model_class)
     model.fit(X, y)
     return model
+
 X_train, y_train = process_data("train")
 X_validation, y_validation = process_data("validation")
 
@@ -66,10 +39,11 @@ X_validation, y_validation = process_data("validation")
 model_kwargs = {
     "random_state": 42,
     "n_jobs": -1,
-    "n_estimators": 300,
+    "n_estimators": 200,
     "max_features": "log2",
-    "max_depth": 16,
-    # "max_samples": 0.8,
+    "max_depth": 12,
+    "max_samples": 0.7,
+    "criterion": "poisson",
     # "oob_score": True
 
     # "max_features": 0.8,
@@ -78,12 +52,20 @@ model_kwargs = {
     # # "quantile": 0.75,
     # "l2_regularization": 1,
     # "learning_rate": 0.01,
+
+    # "poly": 3,
+    # "kernel": "poly",
+
+    # "weights": "distance",
 }
 
 model = make_pipeline(
-    # SimpleImputer(strategy="median"),
-    KNNImputer(),
-    ExtraTreesRegressor(**model_kwargs),
+    StandardScaler(),
+    SimpleImputer(strategy="mean"),
+    # KNNImputer(),
+    # ExtraTreesRegressor(**model_kwargs),
+    RandomForestRegressor(**model_kwargs),
+    # KNeighborsRegressor(**model_kwargs),
 
     # HistGradientBoostingRegressor(**model_kwargs)
 )
@@ -103,7 +85,7 @@ for target in TARGETS:
     r2 = r2_score(y_train[target], train_pred)
     r2_scores.append(r2)
     logger.info(f"Target: {target} | CV R2: {cv_score:.4f}")
-logger.info(f"CV R2 Mean: {np.mean(cv_score).item()}")
+logger.info(f"CV R2 Mean: {np.mean(cv_score).item():.4f}")
 
 submission_names = [
     "Total Alkalinity",
