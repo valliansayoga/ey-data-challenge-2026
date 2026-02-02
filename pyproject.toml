@@ -9,6 +9,7 @@ dependencies = [
     "cartopy>=0.25.0",
     "dask==2024.10.0",
     "geopandas==1.1.1",
+    "h3>=4.4.2",
     "html5lib>=1.1",
     "ipykernel>=7.1.0",
     "ipython>=9.9.0",
