@@ -8,6 +8,7 @@ dependencies = [
     "adlfs==2025.8.0",
     "cartopy>=0.25.0",
     "dask==2024.10.0",
+    "dotenv>=0.9.9",
     "geopandas==1.1.1",
     "h3>=4.4.2",
     "html5lib>=1.1",
