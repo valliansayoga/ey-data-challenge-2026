@@ -24,14 +24,14 @@ import xarray as xr
 from datetime import datetime
 import geopandas as gpd
 import numpy as np
-from shapely.geometry import box
+from shapely.geometry import box, Point, Polygon
 from tqdm.auto import tqdm
 from odc.stac import load
 from pathlib import Path
 from setup_logger import setup_logger
 import pandas as pd
 import truststore
-from pystac_client import Client
+from pystac_client import Client, ItemSearch
 import planetary_computer as pc
 from dask.distributed import Client as DaskClient
 from dask import delayed
@@ -41,18 +41,10 @@ from dotenv import load_dotenv
 
 tqdm.pandas()
 load_dotenv()
+truststore.inject_into_ssl()
 logger = setup_logger("redo_mapping")
 COMPUTER_NAME = os.getenv("COMPUTERNAME", "NONAME")
 logger.info(f"Running with hostname: {COMPUTER_NAME}")
-
-# if "MDT" in COMPUTER_NAME:
-#     proxy = os.getenv("PROXY", "NO_PROXY")
-#     logger.info(f"Setting proxies with: {proxy}")
-#     keys = ["https_proxy", "http_proxy"]
-#     for key in keys:
-#         os.environ[key] = proxy
-#         os.environ[key.upper()] = proxy
-
 
 CACHE_DIR = Path("data/cache")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -67,11 +59,11 @@ BAD_BITS = (
     | (1 << 4)  # cloud shadow
     | (1 << 5)  # snow
 )
-CHUNKSIZE = 1 << 11
+CHUNKSIZE = 1 << 9
 WORKERS = 2
 THREADS = 2
 
-def get_eo_cover(item):
+def get_eo_cover(item: ItemSearch):
     """Get cloud cover percentage from STAC item."""
     if item is None:
         return None
@@ -81,10 +73,20 @@ def get_eo_cover(item):
         return 100.0
     else:
         return float(cloud_cover)
+    
+def get_closest_datetime(item: ItemSearch, sample_date: datetime):
+    """Get cloud cover percentage from STAC item."""
+    if item is None:
+        return None
+    dt = item.datetime 
+    delta = (dt - sample_date).total_seconds()
+    return abs(delta)
 
 
 def expand_bbox(point, buffer=BUFFER):
     """Expand point to bounding box with buffer."""
+    if isinstance(point, np.ndarray):
+        return box(point[0] - buffer, point[1] - buffer, point[2] + buffer, point[3] + buffer)
     return box(point.x - buffer, point.y - buffer, point.x + buffer, point.y + buffer)
 
 
@@ -106,29 +108,29 @@ def search_stac_items(bbox, time_range):
         datetime=time_range,
         collections=["landsat-c2-l2"],
         query={
-            "platform": {"in": ["landsat-8", "landsat-5"]},
-            "eo:cloud_cover": {"lt": 90},
+            "eo:cloud_cover": {"lt": 25},
+            "platform": {"in": ["landsat-5", "landsat-8"]},
         },
     )
-    items = sorted(items.items(), key=get_eo_cover)
-    if len(items) == 0:
-        return [None]  # Extreme bug if return None only
-    return [
-        items[0]
-    ]  # If above not returning [None], this line will return polygon instead
-
+    items = items.items()
+    try:
+        return list(items)
+    except Exception as e:
+        logger.warning("Search found no item!")
+        return []
 
 def mask_pixels(ds):
     if ds is None:
         return None
-    qa = ds.qa_pixel
+    qa = ds.qa_pixel.astype("uint16")
     clear_mask = (qa & BAD_BITS) == 0
     ds_clean = ds.where(clear_mask)
     return ds_clean
 
 
-def band_value_adjustment(ds, df_adjustment: pd.DataFrame) -> float:
+def band_value_adjustment(ds: xr.Dataset, df_adjustment: pd.DataFrame) -> float:
     """Adjust band value using linear adjustment parameters."""
+    assign = {}
     if ds is None:
         return None
     for name in BANDS:
@@ -149,7 +151,9 @@ def band_value_adjustment(ds, df_adjustment: pd.DataFrame) -> float:
             adjust.nodata.item(),
             adjust.offset.item(),
         )
-        ds[name] = ds[name].where(ds[name] != nodata, np.nan) * scale_val + offset
+        assign[name] = ds[name].where(ds[name] != nodata, np.nan) * scale_val + offset
+
+    ds = ds.assign(**assign)
     return ds
 
 
@@ -157,23 +161,29 @@ def load_stac_item(items: list, bbox, bands=BANDS):
     """Load STAC item using odc.stac.load."""
     if items == [None]:
         return None
+    
+    if bbox is None:
+        bbox = bbox
+    else:
+        bbox = bbox.bounds
+
     ds = load(
         items,
-        bands=BANDS,
+        bands=bands,
         patch_url=pc.sign,
         crs="EPSG:4326",
         resolution=SCALE,
         chunks={"x": CHUNKSIZE, "y": CHUNKSIZE},
-        bbox=bbox.bounds,
+        bbox=bbox,
     )
     return ds
 
 
-def assign_index(row):
+def assign_index(ds, idx):
     """Assign index to xarray dataset."""
-    if row.ds is None:
+    if ds is None:
         return None
-    ds = row.ds.assign_coords(idx=row.idx)
+    ds = ds.assign_coords(idx=idx, task=idx)
     return ds
 
 
@@ -182,15 +192,15 @@ def concat_ds(ds_list):
     ds_list = [ds for ds in ds_list if ds is not None]
     if len(ds_list) == 0:
         return None
-    ds_concat = xr.concat(ds_list, dim="idx")
+    ds_concat = xr.concat(ds_list, dim="task")
     return ds_concat
 
 
 def aggregate_band_values(ds):
-    """Aggregate band values by median."""
+    """Aggregate band values by mean."""
     if ds is None:
         return None
-    ds_agg = ds.mean(dim=["latitude", "longitude"])
+    ds_agg = ds.mean(dim="task")
     return ds_agg
 
 
@@ -207,94 +217,110 @@ def extract_values_from_ds(ds):
     return values
 
 
+@delayed
 def process_row(row, df_adjustment):
-    items = search_stac_items(row.bbox, row.time_range)
-    idx = row.idx
-    ds = load_stac_item(items, row.bbox)
-    if ds is None:
-        return {band: np.nan for band in BANDS}
-
+    ds = load_stac_item([row["item"]], row.bbox)
     ds = mask_pixels(ds)
     ds = band_value_adjustment(ds, df_adjustment)
-    ds = aggregate_band_values(ds)
+    ds = ds.assign_coords(idx=row.idx, task=row.idx)
+    return (
+        ds[BANDS]
+        .isel(time=0)
+        .mean()
+    )
 
-    out = ds[BANDS].to_array("band").mean(dim=[d for d in ds.dims]).compute()
-    out_values = dict(zip(out.band.values, out.values))
-    out_values["idx"] = idx
-    return out_values
 
+@delayed
+def process_row_new(row, df_adjustment):
+    ds = load_stac_item([row["item"]], None)
+    # Target coordinates
+    target_lat = row.geometry.y
+    target_lon = row.geometry.x
+
+    # Select the nearest point
+    nearest_point = ds.sel(latitude=target_lat, longitude=target_lon, method="nearest")
+    # 1. Get the actual lat/lon of the nearest point
+    center_lat = nearest_point.latitude.values
+    center_lon = nearest_point.longitude.values
+    # Calculate Euclidean distance from the center
+    dist = ((ds.latitude - center_lat)**2 + (ds.longitude - center_lon)**2)**0.5
+
+    ds = ds.where(dist <= BUFFER, drop=True)
+    # Mask the dataset where distance is within the radius
+    ds = mask_pixels(ds)
+    ds = band_value_adjustment(ds, df_adjustment)
+    ds = ds.assign_coords(idx=row.idx, task=row.idx)
+    return (
+        ds[BANDS]
+        .isel(time=0)
+        .mean()
+    )
+
+
+def get_best_item(item: ItemSearch, sample_date: datetime):
+    time = get_closest_datetime(item, sample_date)
+    cloud_cover = get_eo_cover(item)
+    return cloud_cover, time
+
+def apply_get_best_item(sample_date, items: list[ItemSearch]):
+    sorted_item = sorted(items, key=lambda item: get_best_item(item, sample_date))
+    return sorted_item[0]
 
 df_adjustment = pd.read_json("data/metadata/landsat-c2-l2.json")
 
 if __name__ == "__main__":
-    type_ = "train"
+    type_ = "validation"
+    dt_fmt = "%Y-%m-%d"
+    catalog = Client.open(
+        "https://planetarycomputer.microsoft.com/api/stac/v1", modifier=pc.sign_inplace
+    )
+    gdf = gpd.read_parquet(f"data/cleaned/spatial_{type_}.parquet").reset_index()
+    
+    logger.info("Processing bbox")
+    gdf["bbox"] = gdf.geometry.apply(expand_bbox)
+
+    gdf.sample_date = gdf.sample_date.dt.tz_localize("UTC")
+    global_bounds = expand_bbox(gdf.total_bounds)
+    global_start = gdf.sample_date.min().strftime(dt_fmt)
+    global_end = gdf.sample_date.max().strftime(dt_fmt)
+    global_time_range = f"{global_start}/{global_end}"
+
+    logger.info(f"global_bounds: {gdf.total_bounds}")
+    logger.info(f"global_start: {global_start}")
+    logger.info(f"global_end: {global_end}")
+    logger.info(f"global_time_range: {global_time_range}")
+
+    items = search_stac_items(global_bounds, global_time_range)
+    logger.info(f"Found {len(items)} items")
+
+    gdf["item"] = gdf.sample_date.apply(lambda date: apply_get_best_item(date, items))
+    
+    # print(gdf["item"].head())
+
     with DaskClient(
-        processes=True,
+        processes=False,
         n_workers=WORKERS,
         threads_per_worker=THREADS,
-        memory_limit="1GiB",
+        memory_limit="3GiB",
     ) as client:
-        truststore.inject_into_ssl()
         logger.info(f"Dask client created with dashboard link: {client.dashboard_link}")
-        logger.info("Opening catalog...")
-        catalog = Client.open(
-            "https://planetarycomputer.microsoft.com/api/stac/v1", modifier=pc.sign_inplace
-        )
-        logger.info("Created catalog")
-        logger.info("Starting redo mapping process")
-        gdf = gpd.read_parquet(f"data/cleaned/spatial_{type_}.parquet").reset_index()
-
-        logger.info("Processing bbox")
-        gdf["bbox"] = gdf.geometry.apply(expand_bbox)
-        gdf["time_range"] = gdf.sample_date.apply(expand_time_range)
-
-        logger.info("Searching STAC items")
-        tasks = [delayed(process_row)(row, df_adjustment) for _, row in gdf.iterrows()]
+        
+        # tasks = [process_row(row, df_adjustment) for _, row in gdf.iterrows()]
+        tasks = [process_row_new(row, df_adjustment) for _, row in gdf.iterrows()]
 
         steps = 200
         splits = [(start, start + steps) for start in range(0, len(tasks), steps)]
         
         for start, end in splits:
             output_path = CACHE_DIR / f"{type_}_landsat_{start}_{end}.parquet"
-            if output_path.exists():
-                logger.info(f"Output file {output_path} already exists. Skipping processing.")
-                continue
+            # if output_path.exists():
+            #     logger.info(f"Output file {output_path} already exists. Skipping processing.")
+            #     continue
             results = client.compute(tasks[start:end], sync=True)
+            ds = concat_ds(results)
             try:
-                out_df = pd.DataFrame(results)
+                out_df = ds.to_pandas()
                 out_df.to_parquet(output_path, index=False)
+                logger.info(f"Processed {output_path}")
             except Exception as e:
-                print(results)
-                print(e)
-                sys.exit(1)
-
-# def redo_mapping(gdf):
-#     """Redo mapping of points to Landsat data."""
-#     results = []
-#     for idx, row in tqdm(gdf.iterrows(), total=len(gdf), desc="Redoing mapping"):
-#         point = row.geometry
-#         date = row.date
-#         start_date = date.replace(day=1)
-#         end_date = (date.replace(day=28) + pd.Timedelta(days=4)).replace(day=1) - pd.Timedelta(days=1)
-
-#         cache_file = CACHE_DIR / f"landsat_{idx}.parquet"
-#         if cache_file.exists():
-#             logger.info(f"Loading from cache: {cache_file}")
-#             data = pd.read_parquet(cache_file)
-#             results.append(data)
-#             continue
-
-#         bbox = expand_bbox(point)
-#         items = search_landsat_items(bbox, start_date, end_date)
-
-#         if not items:
-#             logger.warning(f"No items found for point {idx} on date {date}")
-#             continue
-
-#         best_item = min(items, key=get_eo_cover)
-#         data = extract_band_values(best_item, point)
-
-#         data.to_parquet(cache_file)
-#         results.append(data)
-
-#     return pd.concat(results, ignore_index=True)
+                raise
