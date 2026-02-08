@@ -3,7 +3,7 @@ import pandas as pd
 from setup_logger import setup_logger
 from typing_extensions import Literal
 from pathlib import Path
-from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor, HistGradientBoostingRegressor
+from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor, AdaBoostRegressor
 from sklearn.model_selection import cross_val_score
 from sklearn.metrics import r2_score
 from sklearn.base import BaseEstimator, clone
@@ -14,10 +14,15 @@ from sklearn.neighbors import KNeighborsRegressor
 from sklearn.tree import DecisionTreeRegressor
 from sklearn.preprocessing import StandardScaler, RobustScaler
 from prepare_dataset import process_data
+from concat_final_features import main as main_concat_final_features
+
 
 logger = setup_logger("train")
 TARGETS = ["total_alkalinity", "electrical_conductance", "dissolved_reactive_phosphorus"]
+RECREATE_DATA = False
 
+if RECREATE_DATA:
+    main_concat_final_features()
 
 
 def train_sklearn(
@@ -37,35 +42,40 @@ X_validation, y_validation = process_data("validation")
 # X_validation = X_validation.fillna(train_means)
 
 model_kwargs = {
+    # # ET / RF
     "random_state": 42,
     "n_jobs": -1,
-    "n_estimators": 200,
-    "max_features": "log2",
-    "max_depth": 12,
-    "max_samples": 0.7,
+    "n_estimators": 300,
+    "max_features": "sqrt",
+    "max_depth": 8,
+    # "max_samples": 0.95,
     "criterion": "poisson",
     # "oob_score": True
 
+    # # HGB
     # "max_features": 0.8,
     # "max_iter": 1000,
-    # # "loss": "quantile",
-    # # "quantile": 0.75,
-    # "l2_regularization": 1,
+    # "loss": "poisson",
+    # "quantile": 0.75,
+    # "l2_regularization": 2,
     # "learning_rate": 0.01,
 
     # "poly": 3,
     # "kernel": "poly",
 
+    # # KNN
     # "weights": "distance",
 }
 
 model = make_pipeline(
-    StandardScaler(),
-    SimpleImputer(strategy="mean"),
+    # StandardScaler(),
+    RobustScaler(),
+    SimpleImputer(strategy="median"),
     # KNNImputer(),
     # ExtraTreesRegressor(**model_kwargs),
     RandomForestRegressor(**model_kwargs),
     # KNeighborsRegressor(**model_kwargs),
+    # AdaBoostRegressor(ExtraTreesRegressor(**model_kwargs), n_estimators=100, random_state=42, loss="square")
 
     # HistGradientBoostingRegressor(**model_kwargs)
 )
