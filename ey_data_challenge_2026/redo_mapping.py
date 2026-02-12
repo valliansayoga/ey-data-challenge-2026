@@ -19,6 +19,11 @@ Since parallelism is achieved:
 4. use delayed task
 """
 
+import gc
+import cloudpickle
+from tqdm.asyncio import tqdm_asyncio
+import asyncio
+import glob
 import sys
 import xarray as xr
 from datetime import datetime
@@ -46,6 +51,9 @@ logger = setup_logger("redo_mapping")
 COMPUTER_NAME = os.getenv("COMPUTERNAME", "NONAME")
 logger.info(f"Running with hostname: {COMPUTER_NAME}")
 
+SPLIT_STEP = 500
+STAC_CONCURRENCY = 8
+stac_semaphore = asyncio.Semaphore(STAC_CONCURRENCY)
 CACHE_DIR = Path("data/cache")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 BANDS = ["red", "green", "blue", "nir08", "swir16", "swir22", "qa_pixel"]
@@ -59,9 +67,9 @@ BAD_BITS = (
     | (1 << 4)  # cloud shadow
     | (1 << 5)  # snow
 )
-CHUNKSIZE = 1 << 9
-WORKERS = 2
-THREADS = 2
+CHUNKSIZE = 1 << 11
+WORKERS = 4
+THREADS = 4
 
 def get_eo_cover(item: ItemSearch):
     """Get cloud cover percentage from STAC item."""
@@ -73,12 +81,12 @@ def get_eo_cover(item: ItemSearch):
         return 100.0
     else:
         return float(cloud_cover)
-    
+
 def get_closest_datetime(item: ItemSearch, sample_date: datetime):
     """Get cloud cover percentage from STAC item."""
     if item is None:
         return None
-    dt = item.datetime 
+    dt = item.datetime
     delta = (dt - sample_date).total_seconds()
     return abs(delta)
 
@@ -156,27 +164,48 @@ def band_value_adjustment(ds: xr.Dataset, df_adjustment: pd.DataFrame) -> float:
     ds = ds.assign(**assign)
     return ds
 
+def fetch_items_by_id(item_ids, collection):
+    """
+    Re-fetch STAC items by ID and return freshly signed items.
+    """
+    search = catalog.search(
+        collections=[collection],
+        ids=item_ids,
+    )
+
+    items = list(search.items())
+    if not items:
+        return [None]
+
+    return [pc.sign(item) for item in items]
+
 
 def load_stac_item(items: list, bbox, bands=BANDS):
-    """Load STAC item using odc.stac.load."""
-    if items == [None]:
+    """
+    Load STAC item using odc.stac.load.
+    Cached items are ignored; only their IDs are used.
+    """
+    if items == [None] or not items:
         return None
-    
-    if bbox is None:
-        bbox = bbox
-    else:
-        bbox = bbox.bounds
 
-    ds = load(
+    # Extract IDs + collection from cached objects
+    item_ids = [item.id for item in items if item is not None]
+    collection = items[0].collection_id
+
+    # Re-query clean metadata
+    items = fetch_items_by_id(item_ids, collection)
+
+    bbox = bbox.bounds if bbox is not None else None
+
+    return load(
         items,
         bands=bands,
-        patch_url=pc.sign,
         crs="EPSG:4326",
         resolution=SCALE,
         chunks={"x": CHUNKSIZE, "y": CHUNKSIZE},
         bbox=bbox,
     )
-    return ds
+
 
 
 def assign_index(ds, idx):
@@ -232,29 +261,16 @@ def process_row(row, df_adjustment):
 
 @delayed
 def process_row_new(row, df_adjustment):
-    ds = load_stac_item([row["item"]], None)
-    # Target coordinates
-    target_lat = row.geometry.y
-    target_lon = row.geometry.x
+    if row["item"] is None or row["item"] == [None]:
+        return None
 
-    # Select the nearest point
-    nearest_point = ds.sel(latitude=target_lat, longitude=target_lon, method="nearest")
-    # 1. Get the actual lat/lon of the nearest point
-    center_lat = nearest_point.latitude.values
-    center_lon = nearest_point.longitude.values
-    # Calculate Euclidean distance from the center
-    dist = ((ds.latitude - center_lat)**2 + (ds.longitude - center_lon)**2)**0.5
-
-    ds = ds.where(dist <= BUFFER, drop=True)
-    # Mask the dataset where distance is within the radius
+    ds = load_stac_item([row["item"]], row.bbox)
     ds = mask_pixels(ds)
     ds = band_value_adjustment(ds, df_adjustment)
     ds = ds.assign_coords(idx=row.idx, task=row.idx)
-    return (
-        ds[BANDS]
-        .isel(time=0)
-        .mean()
-    )
+
+    return ds[BANDS].isel(time=0).mean()
+
 
 
 def get_best_item(item: ItemSearch, sample_date: datetime):
@@ -266,20 +282,69 @@ def apply_get_best_item(sample_date, items: list[ItemSearch]):
     sorted_item = sorted(items, key=lambda item: get_best_item(item, sample_date))
     return sorted_item[0]
 
+
+async def async_search_stac_items(bbox, time_range):
+    async with stac_semaphore:
+        return await asyncio.to_thread(search_stac_items, bbox, time_range)
+
+async def async_search_gdf(gdf, time_range, type_: str, batch_size=1000):
+    for i in range(0, len(gdf), batch_size):
+        start = i
+        end = i + batch_size
+        cache_path = CACHE_DIR / "landsat_items" / f"{type_}_stac_search_{start}_{end}.pkl"
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        if cache_path.is_file():
+            logger.info(f"Cache file {cache_path} exists. Skipping search.")
+            continue
+
+
+        batch = gdf.iloc[start:end].copy()
+
+        tasks = [
+            async_search_stac_items(row.bbox, time_range)
+            for _, row in batch.iterrows()
+        ]
+
+        batch_results = await tqdm_asyncio.gather(
+            *tasks,
+            desc=f"STAC search [{i}:{i+len(batch)}]"
+        )
+        batch = pd.DataFrame(batch)
+        batch["items"] = batch_results
+        best_item = [apply_get_best_item(row.sample_date, row["items"]) for _, row in batch.iterrows()]
+        with open(cache_path, "wb") as f:
+            cloudpickle.dump(best_item, f)
+        del batch_results, best_item
+        gc.collect()
+
+def load_cached_items(cache_dir, pattern="*.pkl"):
+    """Load cloudpickle files from cache directory and combine them into a single list."""
+    all_items = []
+    for cache_file in sorted(cache_dir.glob(pattern)):
+        with open(cache_file, "rb") as f:
+            items = cloudpickle.load(f)
+            all_items.extend(items)
+    return all_items
+
+
 df_adjustment = pd.read_json("data/metadata/landsat-c2-l2.json")
 
 if __name__ == "__main__":
-    type_ = "validation"
+    # type_ = "validation"
+    type_ = "train"
+
     dt_fmt = "%Y-%m-%d"
+    logger.info("Creating catalog")
     catalog = Client.open(
-        "https://planetarycomputer.microsoft.com/api/stac/v1", modifier=pc.sign_inplace
+        "https://planetarycomputer.microsoft.com/api/stac/v1"
     )
     gdf = gpd.read_parquet(f"data/cleaned/spatial_{type_}.parquet").reset_index()
-    
+
     logger.info("Processing bbox")
     gdf["bbox"] = gdf.geometry.apply(expand_bbox)
 
     gdf.sample_date = gdf.sample_date.dt.tz_localize("UTC")
+    gdf["time_range"] = gdf.sample_date.apply(expand_time_range)
     global_bounds = expand_bbox(gdf.total_bounds)
     global_start = gdf.sample_date.min().strftime(dt_fmt)
     global_end = gdf.sample_date.max().strftime(dt_fmt)
@@ -290,15 +355,32 @@ if __name__ == "__main__":
     logger.info(f"global_end: {global_end}")
     logger.info(f"global_time_range: {global_time_range}")
 
-    items = search_stac_items(global_bounds, global_time_range)
-    logger.info(f"Found {len(items)} items")
+    item_cache_path = CACHE_DIR / "landsat_items" / f"{type_}_landsat_items.pkl"
+    item_cache_path.parent.mkdir(parents=True, exist_ok=True)
 
-    gdf["item"] = gdf.sample_date.apply(lambda date: apply_get_best_item(date, items))
+    if item_cache_path.is_file():
+        logger.info(f"Loading cached items from {item_cache_path}")
+
+        with open(item_cache_path, "rb") as f:
+            gdf["item"] = cloudpickle.load(f)
+    else:
+        logger.info("Running async STAC search")
+        asyncio.run(
+            async_search_gdf(gdf, global_time_range, type_=type_, batch_size=500)
+        )
+        pattern = f"{type_}*stac_search*.pkl"
+        best_item = load_cached_items(item_cache_path.parent, pattern)
+        gdf["item"] = best_item
+        # best_item = [apply_get_best_item(row.sample_date, row["items"]) for _, row in gdf.iterrows()]
+        # gdf["item"] = best_item
+        with open(item_cache_path, "wb") as f:
+            cloudpickle.dump(best_item, f)
+
+    tasks = [process_row_new(row, df_adjustment) for _, row in gdf.iterrows()]
     
-    # print(gdf["item"].head())
 
     with DaskClient(
-        processes=False,
+        processes=True,
         n_workers=WORKERS,
         threads_per_worker=THREADS,
         memory_limit="3GiB",
@@ -307,15 +389,13 @@ if __name__ == "__main__":
         
         # tasks = [process_row(row, df_adjustment) for _, row in gdf.iterrows()]
         tasks = [process_row_new(row, df_adjustment) for _, row in gdf.iterrows()]
-
-        steps = 200
-        splits = [(start, start + steps) for start in range(0, len(tasks), steps)]
+        splits = [(start, start + SPLIT_STEP) for start in range(0, len(tasks), SPLIT_STEP)]
         
         for start, end in splits:
             output_path = CACHE_DIR / f"{type_}_landsat_{start}_{end}.parquet"
-            # if output_path.exists():
-            #     logger.info(f"Output file {output_path} already exists. Skipping processing.")
-            #     continue
+            if output_path.exists():
+                logger.info(f"Output file {output_path} already exists. Skipping processing.")
+                continue
             results = client.compute(tasks[start:end], sync=True)
             ds = concat_ds(results)
             try:
