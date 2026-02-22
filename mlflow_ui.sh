@@ -1,1 +1,1 @@
-mlflow server --backend-store-uri "sqlite:///mlflow.db"
+mlflow server --backend-store-uri "sqlite:///mlflow.db" --port 6942
