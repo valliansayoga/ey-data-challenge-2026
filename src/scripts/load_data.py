@@ -42,6 +42,23 @@ def load_data_original():
     return X_train, y_train, X_sub, sub_template
 
 
+def load_data_augment():
+    """
+    Returns preprocessed train with more samples
+    X_train, y_train, X_sub, sub_template
+    """
+    train = pd.read_parquet("data/gemstat/train_augment_final_cleaned.parquet")
+    sub = pd.read_parquet("data/gemstat/sub_gemstat_final_cleaned.parquet")
+    sub_template = pd.read_csv("data/submission_template.csv")
+
+    X_train, y_train = train.drop(TARGETS, axis=1), train[TARGETS]
+    X_sub = sub[X_train.columns]
+
+    X_train = preprocess_original(X_train)
+    X_sub = preprocess_original(X_sub)
+    return X_train, y_train, X_sub, sub_template
+
+
 def cv_split(cv_object, X, y):
     """
     Yields split X and y to

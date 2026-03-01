@@ -6,7 +6,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import Pipeline
 from sklearn.metrics import r2_score
 from scripts.trace import predict_with_tracing, trace_cv_score_mean
-from scripts.load_data import load_data
+from scripts.load_data import load_data_clean, load_data_augment
 import logging
 
 
@@ -33,7 +33,9 @@ param_grid = {
     "est__min_samples_split": [2, 3, 4, 5],
     "imputer__strategy": ["mean", "median"],
 }
-X_train, y_train, X_sub, y_sub, sub_template = load_data()
+# X_train, y_train, X_sub, y_sub, sub_template = load_data()
+X_train, y_train, X_sub, sub_template = load_data_augment()
+
 with mlflow.start_run(run_name="Grid Search"):
     pipeline = Pipeline(
         [
@@ -45,7 +47,7 @@ with mlflow.start_run(run_name="Grid Search"):
     grid_search = GridSearchCV(
         estimator=pipeline,
         param_grid=param_grid,
-        cv=10,  # Reduced to 5 for speed during search, use 10 for final
+        cv=5,  # Reduced to 5 for speed during search, use 10 for final
         scoring="r2",
         n_jobs=-1,
         verbose=1,

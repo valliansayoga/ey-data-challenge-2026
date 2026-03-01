@@ -6,7 +6,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
 from sklearn.metrics import r2_score
 from scripts.trace import trace_cv_score_mean
-from scripts.load_data import load_data_clean
+from scripts.load_data import load_data_clean, load_data_augment
 import logging
 import pandas as pd
 
@@ -24,20 +24,24 @@ SUB_TARGETS = [
     "Electrical Conductance",
     "Dissolved Reactive Phosphorus",
 ]
-GKF = GroupKFold(5)
+GKF = GroupKFold(4)
 
 mlflow.sklearn.autolog()
 
-X_train, y_train, X_sub, sub_template = load_data_clean()
-clusters = pd.read_csv("data/gemstat/train_gemstat_clusters.csv")
+# X_train, y_train, X_sub, sub_template = load_data_clean()
+# clusters = pd.read_csv("data/gemstat/train_gemstat_clusters.csv")
+
+X_train, y_train, X_sub, sub_template = load_data_augment()
+# clusters = pd.read_csv("data/gemstat/train_augment_clusters_h3.csv")
+clusters = pd.read_csv("data/gemstat/train_augment_clusters.csv")
 
 kwargs = {
-    "n_estimators": 200,
+    "n_estimators": 250,
     # "max_depth": 8,
-    # "criterion": "poisson",
-    # "max_features": "log2",
-    # "oob_score": True,
-    # "max_samples": 0.8,
+    "criterion": "poisson",
+    "max_features": "log2",
+    "oob_score": True,
+    "max_samples": 0.8,
     # "min_samples_split": 3,
     # "min_samples_leaf": 2,
     "n_jobs": -1,
