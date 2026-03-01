@@ -1,7 +1,11 @@
 import pandas as pd
 from .preprocess import preprocess, preprocess_original
 
-TARGETS = ["total_alkalinity", "electrical_conductance", "dissolved_reactive_phosphorus"]
+TARGETS = [
+    "total_alkalinity",
+    "electrical_conductance",
+    "dissolved_reactive_phosphorus",
+]
 
 
 def load_data_clean():
@@ -12,7 +16,6 @@ def load_data_clean():
     train = pd.read_parquet("data/gemstat/train_gemstat_final_cleaned.parquet")
     sub = pd.read_parquet("data/gemstat/sub_gemstat_final_cleaned.parquet")
     sub_template = pd.read_csv("data/submission_template.csv")
-
 
     X_train, y_train = train.drop(TARGETS, axis=1), train[TARGETS]
     X_sub = sub.drop(TARGETS, axis=1)
@@ -31,13 +34,13 @@ def load_data_original():
     sub = pd.read_parquet("data/gemstat/sub_gemstat.parquet")
     sub_template = pd.read_csv("data/submission_template.csv")
 
-
     X_train, y_train = train.drop(TARGETS, axis=1), train[TARGETS]
     X_sub = sub.drop(TARGETS, axis=1)
 
     X_train = preprocess_original(X_train)
     X_sub = preprocess_original(X_sub)
     return X_train, y_train, X_sub, sub_template
+
 
 def cv_split(cv_object, X, y):
     """
@@ -46,8 +49,8 @@ def cv_split(cv_object, X, y):
     """
     for train_indices, test_indices in cv_object.split(X, y):
         yield (
-            X.iloc[train_indices], 
-            X.iloc[test_indices], 
-            y.iloc[train_indices], 
-            y.iloc[test_indices]
+            X.iloc[train_indices],
+            X.iloc[test_indices],
+            y.iloc[train_indices],
+            y.iloc[test_indices],
         )

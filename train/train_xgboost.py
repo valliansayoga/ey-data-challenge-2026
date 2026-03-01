@@ -1,23 +1,25 @@
 import mlflow
 import mlflow.xgboost
-import pandas as pd
-from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
-from sklearn.model_selection import GroupKFold, cross_validate
-from sklearn.impute import SimpleImputer
-from sklearn.preprocessing import RobustScaler, StandardScaler
-from sklearn.pipeline import make_pipeline
 from sklearn.metrics import r2_score
-from scripts.trace import predict_with_tracing, trace_cv_score_mean
-from scripts.load_data import load_data_clean, load_data_original
+from scripts.trace import trace_cv_score_mean
+from scripts.load_data import load_data_clean
 import logging
-from xgboost import DMatrix, XGBRegressor
+from xgboost import DMatrix
 import xgboost as xgb
 
 
 logging.getLogger("mlflow").setLevel(logging.ERROR)
 
-TARGETS = ["total_alkalinity", "electrical_conductance", "dissolved_reactive_phosphorus"]
-SUB_TARGETS = ["Total Alkalinity", "Electrical Conductance", "Dissolved Reactive Phosphorus"]
+TARGETS = [
+    "total_alkalinity",
+    "electrical_conductance",
+    "dissolved_reactive_phosphorus",
+]
+SUB_TARGETS = [
+    "Total Alkalinity",
+    "Electrical Conductance",
+    "Dissolved Reactive Phosphorus",
+]
 
 
 mlflow.xgboost.autolog()
@@ -45,12 +47,12 @@ params = {
 
 with mlflow.start_run(run_name="XGB CV"):
     results = xgb.cv(
-        params, 
-        dtrain, 
+        params,
+        dtrain,
         nfold=3,
         seed=42,
         # folds=GKF.split(X_train, y_train, clusters["clusters"]),
-        num_boost_round=1000, 
+        num_boost_round=1000,
         early_stopping_rounds=20,
     )
     max_round = len(results)

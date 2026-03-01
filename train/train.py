@@ -1,13 +1,12 @@
 import mlflow
-from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.model_selection import cross_validate, GroupKFold
 from sklearn.impute import SimpleImputer
-from sklearn.preprocessing import RobustScaler, StandardScaler
+from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
 from sklearn.metrics import r2_score
-from scripts.trace import predict_with_tracing, trace_cv_score_mean
+from scripts.trace import trace_cv_score_mean
 from scripts.load_data import load_data_clean
-from sklearn.decomposition import PCA
 import logging
 import pandas as pd
 
@@ -15,8 +14,16 @@ import pandas as pd
 logging.getLogger("mlflow").setLevel(logging.ERROR)
 
 
-TARGETS = ["total_alkalinity", "electrical_conductance", "dissolved_reactive_phosphorus"]
-SUB_TARGETS = ["Total Alkalinity", "Electrical Conductance", "Dissolved Reactive Phosphorus"]
+TARGETS = [
+    "total_alkalinity",
+    "electrical_conductance",
+    "dissolved_reactive_phosphorus",
+]
+SUB_TARGETS = [
+    "Total Alkalinity",
+    "Electrical Conductance",
+    "Dissolved Reactive Phosphorus",
+]
 GKF = GroupKFold(5)
 
 mlflow.sklearn.autolog()
@@ -25,7 +32,7 @@ X_train, y_train, X_sub, sub_template = load_data_clean()
 clusters = pd.read_csv("data/gemstat/train_gemstat_clusters.csv")
 
 kwargs = {
-    "n_estimators": 200, 
+    "n_estimators": 200,
     # "max_depth": 8,
     # "criterion": "poisson",
     # "max_features": "log2",
@@ -41,16 +48,16 @@ with mlflow.start_run(run_name="Traditional CV"):
         SimpleImputer(),
         StandardScaler(),
         # PCA(n_components=5, random_state=42),
-        model
+        model,
     )
     results = cross_validate(
-        pipeline, 
-        X_train, 
-        y_train, 
+        pipeline,
+        X_train,
+        y_train,
         cv=GKF.split(X_train, y_train, clusters["clusters"]),
-        n_jobs=-1, 
+        n_jobs=-1,
         scoring="r2",
-        verbose=2
+        verbose=2,
     )
 
     cv_score_mean = results["test_score"].mean()
