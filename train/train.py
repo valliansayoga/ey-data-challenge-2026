@@ -32,15 +32,15 @@ X_train, y_train, X_sub, sub_template = load_data_clean()
 clusters = pd.read_csv("data/gemstat/train_gemstat_clusters.csv")
 
 kwargs = {
-    "n_estimators": 200,
-    # "max_depth": 8,
-    # "criterion": "poisson",
-    # "max_features": "log2",
-    # "oob_score": True,
-    # "max_samples": 0.8,
+    "n_estimators": 500,
+    "max_depth": 12,
+    "criterion": "poisson",
+    "max_features": "log2",
+    "oob_score": True,
+    "max_samples": 0.8,
     # "min_samples_split": 3,
     # "min_samples_leaf": 2,
-    "n_jobs": -1,
+    "n_jobs": 8,
 }
 with mlflow.start_run(run_name="Traditional CV"):
     model = RandomForestRegressor(**kwargs, random_state=42)
@@ -54,7 +54,7 @@ with mlflow.start_run(run_name="Traditional CV"):
         X_train,
         y_train,
         cv=GKF.split(X_train, y_train, clusters["clusters"]),
-        n_jobs=-1,
+        n_jobs=8,
         scoring="r2",
         verbose=2,
     )
