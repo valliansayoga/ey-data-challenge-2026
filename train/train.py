@@ -24,9 +24,9 @@ SUB_TARGETS = [
     "Electrical Conductance",
     "Dissolved Reactive Phosphorus",
 ]
-GKF = GroupKFold(5)
+GKF = GroupKFold(3)
 
-mlflow.sklearn.autolog()
+mlflow.sklearn.autolog(log_models=False)
 
 X_train, y_train, X_sub, sub_template = load_data_clean()
 clusters = pd.read_csv("data/gemstat/train_gemstat_clusters.csv")
@@ -47,7 +47,6 @@ with mlflow.start_run(run_name="Traditional CV"):
     pipeline = make_pipeline(
         SimpleImputer(),
         StandardScaler(),
-        # PCA(n_components=5, random_state=42),
         model,
     )
     results = cross_validate(
